@@ -1,9 +1,7 @@
 package com.lightrec.screenrecorder
 
-import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 
@@ -17,18 +15,6 @@ class CaptureActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState != null) return                       // being recreated: wait for pending result
         if (RecorderService.state != RecState.IDLE) { finish(); return }
-
-        if (Prefs.audio(this) &&
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-        ) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AUDIO)
-        else launchCapture()
-    }
-
-    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
-        launchCapture() // if mic was denied the service simply records without audio
-    }
-
-    private fun launchCapture() {
         val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE)
     }
@@ -47,8 +33,5 @@ class CaptureActivity : Activity() {
         finish()
     }
 
-    companion object {
-        private const val REQ_CAPTURE = 1
-        private const val REQ_AUDIO = 2
-    }
+    companion object { private const val REQ_CAPTURE = 1 }
 }
