@@ -12,26 +12,41 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import java.util.Locale
 
 class MainActivity : Activity() {
 
-    private val resLabels = arrayOf("Native (device)", "1080p", "720p", "480p", "360p")
-    private val resValues = intArrayOf(0, 1080, 720, 480, 360)
-    private val brLabels = arrayOf("1 Mbps", "2 Mbps", "4 Mbps", "6 Mbps", "8 Mbps", "12 Mbps", "16 Mbps", "24 Mbps")
-    private val brValues = intArrayOf(1, 2, 4, 6, 8, 12, 16, 24)
-    private val fpsLabels = arrayOf("10 fps", "15 fps", "24 fps", "30 fps", "60 fps")
-    private val fpsValues = intArrayOf(10, 15, 24, 30, 60)
+    private val resLabels = arrayOf("Native (device)", "1080p", "720p", "480p", "360p", "240p", "144p")
+    private val resValues = intArrayOf(0, 1080, 720, 480, 360, 240, 144)
+    private val fpsLabels = arrayOf("5 fps", "10 fps", "15 fps", "24 fps", "30 fps", "60 fps")
+    private val fpsValues = intArrayOf(5, 10, 15, 24, 30, 60)
+    private val brLabels = arrayOf(
+        "100 kbps", "150 kbps", "200 kbps", "300 kbps", "500 kbps", "1 Mbps",
+        "2 Mbps", "4 Mbps", "6 Mbps", "8 Mbps", "12 Mbps", "16 Mbps", "24 Mbps"
+    )
+    private val brValues = intArrayOf(100, 150, 200, 300, 500, 1000, 2000, 4000, 6000, 8000, 12000, 16000, 24000)
+    private val mbLabels = arrayOf("2 MB", "5 MB", "10 MB", "20 MB", "50 MB", "100 MB", "250 MB")
+    private val mbValues = intArrayOf(2, 5, 10, 20, 50, 100, 250)
+    private val minLabels = arrayOf("1 min", "2 min", "4 min", "10 min", "20 min", "30 min", "60 min")
+    private val minValues = intArrayOf(1, 2, 4, 10, 20, 30, 60)
 
     private lateinit var resSp: Spinner
-    private lateinit var brSp: Spinner
     private lateinit var fpsSp: Spinner
-    private lateinit var audioSw: Switch
+    private lateinit var brSp: Spinner
+    private lateinit var mbSp: Spinner
+    private lateinit var minSp: Spinner
+    private lateinit var limitSw: Switch
+    private lateinit var stopSw: Switch
+    private lateinit var hevcSw: Switch
     private lateinit var hideSw: Switch
     private lateinit var status: TextView
+    private lateinit var estimate: TextView
 
     private var ready = false
     private var askedNotif = false
     private var askedOverlay = false
+
+    private fun idx(a: IntArray, v: Int) = a.indexOf(v).coerceAtLeast(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,31 +59,59 @@ class MainActivity : Activity() {
         }
         col.addView(TextView(this).apply { text = "LightRec"; textSize = 28f; setTextColor(Color.BLACK) })
         col.addView(TextView(this).apply {
-            text = "Lightweight screen recorder (hardware encoder)"; textSize = 13f
+            text = "Tiny-file screen recorder · video only, no audio"; textSize = 13f
             setPadding(0, 0, 0, pad / 2)
         })
         status = TextView(this).apply { textSize = 13f; setPadding(0, 0, 0, pad / 2) }
         col.addView(status)
 
-        resSp = spinner(col, "Resolution", resLabels, resValues.indexOf(Prefs.height(this)).coerceAtLeast(0))
-        brSp = spinner(col, "Bitrate", brLabels, brValues.indexOf(Prefs.bitrateMbps(this)).coerceAtLeast(0))
-        fpsSp = spinner(col, "Frame rate", fpsLabels, fpsValues.indexOf(Prefs.fps(this)).coerceAtLeast(0))
+        col.addView(Button(this).apply {
+            text = "Smallest-file preset (240p · 10 fps · 10 MB per 4 min)"
+            setOnClickListener { applySmallestPreset() }
+        })
 
-        audioSw = Switch(this).apply {
-            text = "Record microphone"; isChecked = Prefs.audio(this@MainActivity)
-            setPadding(0, pad / 2, 0, pad / 4)
-            setOnCheckedChangeListener { _, on ->
-                save()
-                if (on && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
-                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AUDIO)
-            }
+        resSp = spinner(col, "Resolution", resLabels, idx(resValues, Prefs.height(this)))
+        fpsSp = spinner(col, "Frame rate", fpsLabels, idx(fpsValues, Prefs.fps(this)))
+
+        limitSw = Switch(this).apply {
+            text = "Limit file size (bitrate is worked out for you)"
+            isChecked = Prefs.limitOn(this@MainActivity)
+            setPadding(0, pad / 2, 0, 0)
+            setOnCheckedChangeListener { _, _ -> save() }
         }
+        col.addView(limitSw)
+        mbSp = spinner(col, "Maximum size", mbLabels, idx(mbValues, Prefs.limitMb(this)))
+        minSp = spinner(col, "For a recording of about", minLabels, idx(minValues, Prefs.limitMin(this)))
+        stopSw = Switch(this).apply {
+            text = "Auto-stop if the size limit is reached"
+            isChecked = Prefs.limitStop(this@MainActivity)
+            setPadding(0, pad / 4, 0, 0)
+            setOnCheckedChangeListener { _, _ -> save() }
+        }
+        col.addView(stopSw)
+        brSp = spinner(col, "Bitrate (used when the size limit is off)", brLabels, idx(brValues, Prefs.bitrateKbps(this)))
+
+        val hevcOk = Codecs.hevcAvailable()
+        hevcSw = Switch(this).apply {
+            text = if (hevcOk) "Use H.265 (HEVC): usually 20-40% smaller files"
+            else "H.265 is not available on this phone's hardware encoder"
+            isEnabled = hevcOk
+            isChecked = hevcOk && Prefs.hevc(this@MainActivity)
+            setPadding(0, pad / 2, 0, 0)
+            setOnCheckedChangeListener { _, _ -> save() }
+        }
+        col.addView(hevcSw)
+
+        estimate = TextView(this).apply { textSize = 13f; setTextColor(Color.BLACK); setPadding(0, pad / 2, 0, pad / 2) }
+        col.addView(estimate)
+
         hideSw = Switch(this).apply {
-            text = "Try to hide floating bar from video"; isChecked = Prefs.hideBar(this@MainActivity)
+            text = "Hide floating bar while recording (shake phone to pause)"
+            isChecked = Prefs.hideWhileRecording(this@MainActivity)
             setPadding(0, pad / 4, 0, pad / 2)
             setOnCheckedChangeListener { _, _ -> save(); startBarFlow() }
         }
-        col.addView(audioSw); col.addView(hideSw)
+        col.addView(hideSw)
 
         col.addView(Button(this).apply {
             text = "Start recording now"
@@ -94,12 +137,16 @@ class MainActivity : Activity() {
             }
         })
         col.addView(TextView(this).apply {
-            text = "The bar stays on screen all the time: tap ● to record, ❚❚ / ▶ to pause or resume, ■ to stop. " +
-                "Drag it anywhere. Settings above apply to the next recording. Videos go to Movies/ScreenRecorder."
+            text = "Tip: for the smallest files use 240p or 144p at 5-10 fps with the size limit on. " +
+                "Settings apply to the next recording. Videos go to Movies/ScreenRecorder.\n\n" +
+                "The floating bar is on screen whenever you are not recording: tap ● to record. While recording it " +
+                "hides itself so it never appears in your video. Shake the phone (or use the notification) to pause; " +
+                "the bar comes back while paused."
             textSize = 12f; gravity = Gravity.START; setPadding(0, pad, 0, 0)
         })
         setContentView(ScrollView(this).apply { addView(col) })
         ready = true
+        refreshUi()
         ensureOverlay()
     }
 
@@ -122,16 +169,50 @@ class MainActivity : Activity() {
         return sp
     }
 
+    private fun applySmallestPreset() {
+        resSp.setSelection(idx(resValues, 240))
+        fpsSp.setSelection(idx(fpsValues, 10))
+        limitSw.isChecked = true
+        mbSp.setSelection(idx(mbValues, 10))
+        minSp.setSelection(idx(minValues, 4))
+        stopSw.isChecked = true
+        if (hevcSw.isEnabled) hevcSw.isChecked = true
+        save()
+        Toast.makeText(this, "Preset applied", Toast.LENGTH_SHORT).show()
+    }
+
     /** Saved on every change so the floating bar always records with what you see here. */
     private fun save() {
         if (!ready) return
         Prefs.sp(this).edit()
             .putInt("resV", resValues[resSp.selectedItemPosition])
-            .putInt("brV", brValues[brSp.selectedItemPosition])
             .putInt("fpsV", fpsValues[fpsSp.selectedItemPosition])
-            .putBoolean("audio", audioSw.isChecked)
-            .putBoolean("hide", hideSw.isChecked)
+            .putInt("brK", brValues[brSp.selectedItemPosition])
+            .putBoolean("limitOn", limitSw.isChecked)
+            .putInt("limitMb", mbValues[mbSp.selectedItemPosition])
+            .putInt("limitMin", minValues[minSp.selectedItemPosition])
+            .putBoolean("limitStop", stopSw.isChecked)
+            .putBoolean("hevc", hevcSw.isChecked)
+            .putBoolean("hideRec", hideSw.isChecked)
             .apply()
+        refreshUi()
+    }
+
+    private fun refreshUi() {
+        val limit = limitSw.isChecked
+        brSp.isEnabled = !limit
+        mbSp.isEnabled = limit
+        minSp.isEnabled = limit
+        stopSw.isEnabled = limit
+        val kbps = Prefs.computeKbps(
+            limit, mbValues[mbSp.selectedItemPosition], minValues[minSp.selectedItemPosition],
+            brValues[brSp.selectedItemPosition]
+        )
+        val perMin = kbps * 60 / 8 / 1000.0
+        estimate.text = String.format(
+            Locale.US, "Video bitrate: about %d kbps → roughly %.1f MB per minute (%.1f MB per 4 min)",
+            kbps, perMin, perMin * 4
+        )
     }
 
     /** Returns true if the overlay permission is already granted; otherwise opens the settings page once. */
@@ -160,8 +241,5 @@ class MainActivity : Activity() {
         status.text = "Floating bar is active. Tap ● on it to record."
     }
 
-    companion object {
-        private const val REQ_AUDIO = 10
-        private const val REQ_NOTIF = 11
-    }
+    companion object { private const val REQ_NOTIF = 11 }
 }
